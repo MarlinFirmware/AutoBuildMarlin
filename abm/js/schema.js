@@ -166,7 +166,7 @@ class ConfigSchema {
    */
   static strippedConfig(config) {
     let text = '', count = 0, addnext = false;
-    const lines = config.replace(/\/\*.+?\*\//).split('\n'); // Strip block comments, split into lines
+    const lines = config.replace(/\/\*[\s\S]*?\*\//g, '').split('\n'); // Strip block comments, split into lines
     for (const line of lines) {
       if (addnext)                              // Previous line ended with '\'
         text += ' ';
@@ -1265,7 +1265,8 @@ class ConfigSchema {
       else if (state === Parse.NORMAL) {
         // Skip a commented define when evaluating comment opening
         const st = line.match(/^\/\/\s*#define/) ? 2 : 0,
-          cpos1 = line.indexOf('/*'),      // Start a block comment on the line?
+          // Start a block comment on the line? (A '/*' closed on the same line is inline, not a block start)
+          cpos1 = (line.indexOf('/*') !== -1 && line.indexOf('*/', line.indexOf('/*') + 2) !== -1) ? -1 : line.indexOf('/*'),
           cpos2 = line.indexOf('//', st);  // Start an end of line comment on the line?
 
         // Only the first comment starter gets evaluated
