@@ -44,7 +44,8 @@
   "homepage": "https://github.com/MarlinFirmware/AutoBuildMarlin/blob/master/README.md",
   "markdown": "github",
   "extensionKind": [
-    "workspace", "ui"
+    "workspace",
+    "ui"
   ],
   "categories": [
     "Formatters",
@@ -243,6 +244,16 @@
       },
       {
         "category": "Auto Build Marlin",
+        "command": "abm.migrate",
+        "title": "Update Configuration to this Marlin Version"
+      },
+      {
+        "category": "Auto Build Marlin",
+        "command": "abm.import",
+        "title": "Import Old Configuration..."
+      },
+      {
+        "category": "Auto Build Marlin",
         "command": "abm.edit.base",
         "title": "Edit Configuration.h"
       },
@@ -315,16 +326,29 @@
           "when": "abm.active"
         },
         {
+          "command": "abm.migrate",
+          "when": "abm.active"
+        },
+        {
+          "command": "abm.import",
+          "when": "abm.active"
+        },
+        {
           "command": "abm.codeformat",
           "when": "abm.active && editorLangId =~ /c(pp)?/"
         }
       ]
     }
   },
+  "scripts": {
+    "test:unit": "node test/suite/migration-rules.test.js"
+  },
   "devDependencies": {
+    "@types/node": "^10.14.17",
     "@types/vscode": "^1.34.0",
-    "jslint": "^0.12.1",
-    "@types/node": "^10.14.17"
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^3.0.0",
+    "jslint": "^0.12.1"
   },
   "__metadata": {
     "id": "aeed6cc8-3e27-4932-8212-161d73cdee2d",
