@@ -341,7 +341,7 @@
     }
   },
   "scripts": {
-    "test:unit": "node test/suite/migration-rules.test.js"
+    "test:unit": "node test/suite/migration-rules.test.js && node test/suite/flatdata.test.js"
   },
   "devDependencies": {
     "@types/node": "^10.14.17",

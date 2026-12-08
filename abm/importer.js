@@ -8,8 +8,9 @@
  * first present a file picker to select the location of the old configs.
  *
  * Strategy:
- * - Read the user's config files and the appropriate embedded Conditionals_LCD.h
- *   file into a ConfigSchema to extract all enabled/disabled options.
+ * - Read the user's config files into a ConfigSchema to extract which options
+ *   are defined and their values (see flatdata.js). The #if conditions aren't
+ *   evaluated: migration keeps what the user wrote.
  * - Export the schema to a flat config data format.
  * - Run all migration transforms in succession (version-by-version chain).
  * - Write the migrated config data as config.ini, then optionally apply it.
@@ -31,8 +32,8 @@ const vscode = require('vscode'),
           ws = vscode.workspace,
           vw = vscode.window;
 
-// Load schema module for parsing configs
-const { ConfigSchema } = require('./js/schema');
+// Config text <-> flat data (no VSCode dependency, so tests can use it)
+const { parseConfigsToFlatData, flatDataToConfigIni } = require('./flatdata');
 
 // ============================================================
 // Internal helpers
@@ -49,134 +50,30 @@ function safeRead(filePath) {
   }
 }
 
-/**
- * Resolve the path to an embedded config file.
- * Embedded configs live in configs/<version>/ inside the extension.
- */
-function embeddedConfigPath(version, filename) {
-  return path.join(__dirname, '..', 'configs', version, filename);
-}
-
 // ============================================================
 // Config parsing → flat data
 // ============================================================
 
 /**
- * Parse config text into a ConfigSchema and extract flat data.
- *
- * @param {string} configText      Raw Configuration.h text
- * @param {string} configAdvText   Raw Configuration_adv.h text
- * @param {string} condText        Raw Conditionals_LCD.h text for this version (or '')
- * @returns {object} Flat config data: { 'OPTION_NAME': { value, enabled }, ... }
- */
-function parseConfigsToFlatData(configText, configAdvText, condText) {
-  const data = {};
-
-  // Parse main config
-  const schema = new ConfigSchema(configText);
-  for (const item of schema.iterateDataBySID()) {
-    if (item.name && !['CONFIGURATION_H_VERSION', 'CONFIGURATION_ADV_H_VERSION', 'CONFIG_EXAMPLES_DIR', 'LCD_HEIGHT'].includes(item.name)) {
-      data[item.name] = { value: String(item.value ?? ''), enabled: !!item.evaled };
-    }
-  }
-
-  // Parse second config (adv) — need offset so SIDs don't collide
-  // Use the last SID from the first config as offset
-  const sidOffset = schema.bysid.length;
-  const advSchema = new ConfigSchema(configAdvText, sidOffset);
-  for (const item of advSchema.iterateDataBySID()) {
-    if (item.name && !['CONFIGURATION_H_VERSION', 'CONFIGURATION_ADV_H_VERSION', 'CONFIG_EXAMPLES_DIR', 'LCD_HEIGHT'].includes(item.name)) {
-      // Don't overwrite if already set from basic config
-      if (!(item.name in data))
-        data[item.name] = { value: String(item.value ?? ''), enabled: !!item.evaled };
-    }
-  }
-
-  return data;
-}
-
-/**
  * Parse config files from the current workspace into flat data.
- * Optionally loads the embedded Conditionals_LCD.h for the given version.
  *
- * @param {string} srcVersion  Version string like "2.0.5" or hex like "02000500"
- * @param {object} [src]        Config text to use instead of the workspace files
- *                              ({ configText, configAdvText }, see importsrc.readConfigFiles)
+ * @param {object} [src]  Config text to use instead of the workspace files
+ *                        ({ configText, configAdvText }, see importsrc.readConfigFiles)
  * @returns {object} Flat config data
  */
-function loadWorkspaceConfigs(srcVersion, src) {
+function loadWorkspaceConfigs(src) {
   const wr = marlin.workspaceRoot;
   if (!wr && !src) return {};
 
   const configText    = src ? src.configText    : safeRead(path.join(wr, 'Marlin', 'Configuration.h'));
   const configAdvText = src ? src.configAdvText : safeRead(path.join(wr, 'Marlin', 'Configuration_adv.h'));
 
-  // Try to load Conditionals_LCD.h for the source version
-  let condText = '';
-  const verDir = migRules.nearestConfigVersion(srcVersion);
-  if (verDir) {
-    condText = safeRead(embeddedConfigPath(verDir, 'Conditionals_LCD.h'));
-  }
-
-  return parseConfigsToFlatData(configText, configAdvText, condText);
+  return parseConfigsToFlatData(configText, configAdvText);
 }
 
 // ============================================================
 // config.ini export
 // ============================================================
-
-/**
- * Convert flat config data to config.ini format string.
- * Uses the standard Marlin config.ini format: lowercase names padded
- * to 40 characters, ` = `, then the value. Switch-type items (empty
- * values) are written as `on`. Disabled options use `#` comment prefix.
- *
- * @param {object} data     Flat config data: { 'OPTION': { value, enabled }, ... }
- * @param {object} [opts]   Options
- * @param {boolean}[opts.sections]  Include a [config:*] section header
- * @param {string}  [opts.key]      Section key when sections=true (default 'basic')
- * @param {boolean}[opts.header]    Include the standard header block (default true)
- * @returns {string}        config.ini content
- */
-function flatDataToConfigIni(data, opts = {}) {
-  const fmt = (name, val) => String(name).padEnd(40) + ' = ' + String(val),
-       skip = ['CONFIGURATION_H_VERSION', 'CONFIGURATION_ADV_H_VERSION', 'CONFIG_EXAMPLES_DIR', 'LCD_HEIGHT', 'CONFIG_EXPORT'];
-
-  let ini = '';
-  if (opts.header !== false) {
-    ini += '#\n# Marlin Firmware\n# config.ini — Options to apply before the build\n#\n';
-    ini += '# Auto-migrated by Auto Build Marlin Config Updater\n';
-    ini += `# ${new Date().toISOString().slice(0, 10)}\n#\n`;
-  }
-
-  if (opts.sections)
-    ini += `[config:${opts.key || 'basic'}]\n`;
-
-  // Collect items sorted by name
-  const items = Object.entries(data)
-    .filter(([name]) => !skip.includes(name))
-    .sort(([a], [b]) => a.localeCompare(b));
-
-  const enabled   = items.filter(([, item]) =>  item.enabled),
-        disabled  = items.filter(([, item]) => !item.enabled);
-
-  for (const [name, item] of enabled) {
-    let val = item.value;
-    if (val === '' || val === null || val === undefined) val = 'on';
-    ini += fmt(name.toLowerCase(), String(val)) + '\n';
-  }
-
-  if (disabled.length) {
-    ini += '\n#\n# Disabled options\n#\n';
-    for (const [name, item] of disabled) {
-      let val = item.value;
-      if (val === '' || val === null || val === undefined) val = 'on';
-      ini += '# ' + fmt(name.toLowerCase(), String(val)) + '\n';
-    }
-  }
-
-  return ini;
-}
 
 /**
  * Save config.ini to the workspace Marlin directory.
@@ -339,7 +236,7 @@ async function doMigration(fromVer, toVer, src) {
   }
 
   // --- Step 2: Parse configs into flat data ---
-  const data = loadWorkspaceConfigs(srcHex, src);
+  const data = loadWorkspaceConfigs(src);
 
   if (Object.keys(data).length === 0) {
     vw.showErrorMessage('Could not read config files. Check that Configuration.h and Configuration_adv.h exist.');
