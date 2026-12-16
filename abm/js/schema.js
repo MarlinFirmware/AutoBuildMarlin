@@ -388,6 +388,57 @@ class ConfigSchema {
   }
 
   /**
+   * @brief Get all active items that pass the given test function, in schema order.
+   *
+   * @param {function} fn A function like: (itm) => { return itm.type == "string"; }
+   * @param {int} before The maximum sid to consider. (optional)
+   * @param {int} limit The maximum number of items to return. (optional)
+   * @return Array of item references.
+   */
+  getActiveItems(fn, before, limit) {
+    return getItems(it => it.evaled && fn(it), before, limit)
+  }
+
+  /**
+   * Find the first item in the schema passing a given test before an optional sid.
+   *
+   * @param {function} fn A function taking an item and returning true/false.
+   * @param {int} before The last index allowed for the item.
+   * @return The item found, or null.
+   */
+  firstItemPassing(fn, before=9999) {
+    for (const [sect, opts] of Object.entries(this.data)) {
+      for (const foo of opts) {
+        if (foo instanceof Array) {
+          for (const item of foo) if (this.definedBefore(item, before) && fn(item)) return item;
+        }
+        else if (this.definedBefore(foo, before) && fn(foo)) return foo;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Find the first item in the schema passing a given test before an optional sid.
+   *
+   * @param {function} fn A function taking an item and returning true/false.
+   * @param {int} before The last index allowed for the item.
+   * @return The item found, or null.
+   */
+  lastItemPassing(fn, before=9999) {
+    var outitem = null;
+    for (const [sect, opts] of Object.entries(this.data)) {
+      for (const foo of opts) {
+        if (foo instanceof Array) {
+          for (const item of foo) if (this.definedBefore(item, before) && fn(item)) outitem = item;
+        }
+        else if (this.definedBefore(foo, before) && fn(foo)) outitem = foo;
+      }
+    }
+    return outitem;
+  }
+
+  /**
    * Find the first item in the schema with a given name before an optional sid.
    * The item will be enabled and not since undefined.
    *
@@ -673,6 +724,9 @@ class ConfigSchema {
 
     // Last item, by name, before the evaluated item.
     function priorItemNamed(name, before=initem.sid) { return self.lastItemWithName(name, before); }
+
+    // Reimplement priorItemNamed using lastItemPassing, just for testing
+    function priorPassingItemNamed(name) { return self.lastItemPassing(it => it.name == name, initem.sid); }
 
     // Is a single item defined before the current line?
     function _defined(item) {
@@ -1044,6 +1098,47 @@ class ConfigSchema {
   updateEditedItem(changes, refresh=true) {
     Object.assign(this.bysid[changes.sid], changes);
     if (refresh) this.refreshRequiresAfter(changes.sid);
+  }
+
+  /**
+   * Export the schema's enabled items as a config.ini format string.
+   * Only items that are uncommented (enabled) and passing their conditions
+   * (evaled !== false) are included. The output uses the standard Marlin
+   * config.ini format: lowercase names padded to 40 characters, ` = `,
+   * then the value. Empty values (switch-type items) are written as `on`.
+   *
+   * @param {object} [opts]           Options
+   * @param {boolean} [opts.sections]  Include a [config:*] section header
+   * @param {string}  [opts.key]       Section key when sections=true (default 'basic')
+   * @param {string[]}[opts.skip]      Option names to skip (default: CONFIGURATION_H_VERSION et al)
+   * @param {boolean}[opts.header]     Include the standard header block (default true)
+   * @returns {string} config.ini formatted content
+   */
+  exportConfigIni(opts = {}) {
+    const fmt = (name, val) => String(name).padEnd(40) + ' = ' + String(val),
+         skip = opts.skip || ['CONFIGURATION_H_VERSION', 'CONFIGURATION_ADV_H_VERSION', 'CONFIG_EXAMPLES_DIR', 'LCD_HEIGHT', 'CONFIG_EXPORT'];
+
+    let ini = '';
+    if (opts.header !== false)
+      ini += '#\n# Marlin Firmware\n# config.ini — Options to apply before the build\n#\n';
+
+    if (opts.sections)
+      ini += '[config:' + (opts.key || 'basic') + ']\n';
+
+    for (const item of this.iterateDataBySID()) {
+      if (!item.name || skip.includes(item.name)) continue;
+      if (!item.enabled || item.evaled === false) continue;
+
+      let val = item.value;
+      if (val === '' || val === null || val === undefined)
+        val = 'on';
+      else if (typeof val === 'boolean')
+        val = val ? 'true' : 'false';
+
+      ini += fmt(item.name.toLowerCase(), String(val)) + '\n';
+    }
+
+    return ini;
   }
 
   /**
@@ -1926,3 +2021,37 @@ catch (e) {
   // The class is in the global scope
   log('ConfigSchema loaded as a global');
 }
+
+// ============================================================================
+// Helper tools for agent use: LCD list and missing-item detection
+// ============================================================================
+
+/**
+ * Get the list of LCD option names from the schema's exclusive.lcd array.
+ * Useful for checking completeness of LCD-related lookups.
+ *
+ * @returns {string[]} Array of LCD option names (e.g. ['REPRAP_DISCOUNT_SMART_CONTROLLER', 'ULTIPANEL', ...])
+ */
+ConfigSchema.getLCDList = function() {
+  return this.exclusive.lcd.slice(); // return a copy to avoid mutation
+};
+
+/**
+ * Find LCD options from the schema that are NOT present in a given lookup object or array.
+ * Useful for verifying completeness of LCD display name tables.
+ *
+ * @param {Object|Set} lookup - Object with keys being LCD option names, or a Set of LCD option names
+ * @returns {string[]} Array of LCD option names missing from the lookup
+ */
+ConfigSchema.getMissingLCDs = function(lookup) {
+  const schemaLCDs = this.getLCDList();
+  const missing = [];
+
+  for (const name of schemaLCDs) {
+    if (lookup instanceof Set ? !lookup.has(name) : !(name in lookup)) {
+      missing.push(name);
+    }
+  }
+
+  return missing;
+};
